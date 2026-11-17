@@ -1,7 +1,7 @@
-use std::{fs::{read_dir, File}, io::BufReader, path::Path, usize, vec};
+use std::{fs::{read_dir, File}, io::BufReader, path::Path, vec};
 
 
-use burn::{data::{dataloader::batcher::Batcher, dataset::Dataset}, tensor::{backend::Backend, Data, Tensor}};
+use burn::{data::{dataloader::batcher::Batcher, dataset::{Dataset, DatasetError}}, tensor::{Device, Tensor, TensorData}};
 use derive_new::new;
 use image::{imageops::FilterType::Nearest, io::Reader as ImageReader, GenericImageView};
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
@@ -151,7 +151,7 @@ impl VocLabel {
         // println!("obj_boxes: {:?}", obj_boxes);
 
         if width != WIDTH || height != HEIGHT {
-            let (ratio_x, ratio_y) = (width as f32 / WIDTH as f32, height as f32 / HEIGHT as f32);
+            let (ratio_x, ratio_y) = (WIDTH as f32 / width as f32, HEIGHT as f32 / height as f32);
             for obj_box in &mut obj_boxes {
                 obj_box.xmin = (obj_box.xmin as f32 * ratio_x) as usize;
                 obj_box.ymin = (obj_box.ymin as f32 * ratio_y) as usize;
@@ -202,9 +202,10 @@ impl ItemLoader for VocItemLoader {
         let mut rgb = vec![0u8; WIDTH * HEIGHT * 3];
         for (x, y, pixel) in image_buffer.enumerate_pixels() {
             // println!("(i,j)=({}, {})", x, y);
-            rgb[x as usize * WIDTH + y as usize] = pixel.0[0];
-            rgb[WIDTH * HEIGHT + x as usize * WIDTH + y as usize] = pixel.0[1];
-            rgb[WIDTH * HEIGHT * 2 + x as usize * WIDTH + y as usize] = pixel.0[2];
+            let index = y as usize * WIDTH + x as usize;
+            rgb[index] = pixel.0[0];
+            rgb[WIDTH * HEIGHT + index] = pixel.0[1];
+            rgb[WIDTH * HEIGHT * 2 + index] = pixel.0[2];
         }
         Some(rgb)
     }
@@ -245,51 +246,51 @@ impl ItemLoader for VocItemLoader {
             label[7 * SEGMENT * SEGMENT + i * SEGMENT + j] = box_w as f32/ WIDTH as f32;
             label[8 * SEGMENT * SEGMENT + i * SEGMENT + j] = box_h as f32 / HEIGHT as f32;
             label[9 * SEGMENT * SEGMENT + i * SEGMENT + j] = 1f32;
-            label[(class_idx + 9) * SEGMENT * SEGMENT + i * SEGMENT + j] = 1f32;
+            label[(class_idx + 10) * SEGMENT * SEGMENT + i * SEGMENT + j] = 1f32;
         }
         Some(label)
     }
 }
 
-pub struct YoloV1Batcher<B: Backend> {
-    device: B::Device,
-}
+#[derive(Debug, Clone, Default)]
+pub struct YoloV1Batcher;
 
-impl<B: Backend> YoloV1Batcher<B> {
-    pub fn new(device: B::Device) -> Self {
-        Self { device }
+impl YoloV1Batcher {
+    pub fn new() -> Self {
+        Self
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct YoloV1Batch<B: Backend> {
-    pub images: Tensor<B, 4>,
-    pub targets: Tensor<B, 4>,
+pub struct YoloV1Batch {
+    pub images: Tensor<4>,
+    pub targets: Tensor<4>,
 }
 
-impl<B: Backend> Batcher<VocItem, YoloV1Batch<B>> for YoloV1Batcher<B> {
-    fn batch(&self, items: Vec<VocItem>) -> YoloV1Batch<B> {
+impl Batcher<VocItem, YoloV1Batch> for YoloV1Batcher {
+    fn batch(&self, items: Vec<VocItem>, device: &Device) -> YoloV1Batch {
         let images = items
             .iter()
             .map(|item| item.image.as_slice())
-            .map(|image| Data::from(image))
-            .map(|data| Tensor::<B, 1>::from_data(data.convert(), &self.device))
+            .map(|image| TensorData::from(image))
+            .map(|data| data.convert::<f32>())
+            .map(|data| Tensor::<1>::from_data(data, device))
             .map(|tensor| tensor.reshape([1, 3, HEIGHT, WIDTH]))
             .collect();
 
         let targets = items
             .iter()
             .map(|item| item.label.as_slice())
-            .map(|label| Data::from(label))
-            .map(|data| Tensor::<B, 1>::from_data(data.convert(), &self.device))
+            .map(|label| TensorData::from(label))
+            .map(|data| data.convert::<f32>())
+            .map(|data| Tensor::<1>::from_data(data, device))
             .map(|tensor| tensor.reshape([1, 30, SEGMENT, SEGMENT]))
             .collect();
 
-        let images = Tensor::cat(images, 0).to_device(&self.device);
-        let targets = Tensor::cat(targets, 0).to_device(&self.device);
+        let images = Tensor::cat(images, 0) / 255.0;
+        let targets = Tensor::cat(targets, 0);
 
         YoloV1Batch { images, targets }
-        // todo!()
     }
 }
 
@@ -299,7 +300,7 @@ pub struct VocDataset {
 }
 
 impl Dataset<VocItem> for VocDataset {
-    fn get(&self, index: usize) -> Option<VocItem> {
+    fn get(&self, index: usize) -> Result<VocItem, DatasetError> {
         // println!("index={}", index);
         let item_path = &self.voc_items[index];
         // println!("item_path={:?}", item_path);
@@ -310,10 +311,14 @@ impl Dataset<VocItem> for VocDataset {
 
         if let Some(image) = image {
             if let Some(label) = label {
-                return Some(VocItem { image, label });
+                return Ok(VocItem { image, label });
             }
         }
-        None
+
+        Err(DatasetError::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("VOC item {index} could not be loaded"),
+        )))
     }
 
     fn len(&self) -> usize {
@@ -353,24 +358,23 @@ impl VocDataset {
     }
 
     pub fn split_by_ratio(&self, ratio: usize) -> (Self, Self) {
+        assert!(ratio <= 10);
         let total_len = self.voc_items.len();
-        let split_index = (ratio * total_len / 10).min(total_len - 1);
-        let (train_slice, rest_slice) = self.voc_items.split_at(split_index);
+        let split_index = ratio * total_len / 10;
+        let (train_slice, valid_slice) = self.voc_items.split_at(split_index);
 
-        let rest_vec = rest_slice.to_vec();
-        let second_slice_len = rest_slice.len();
-        let split_index = (2 * second_slice_len / 3).min(second_slice_len - 1);
-        let (valid_slice, _) = rest_vec.split_at(split_index);
         (Self { voc_items: train_slice.to_vec() }, Self { voc_items: valid_slice.to_vec() })
     }
 
-    fn load_file_names(image_dir: &Path, _suffix: &str) -> Vec<String> {
+    fn load_file_names(image_dir: &Path, suffix: &str) -> Vec<String> {
         read_dir(image_dir)
         .expect(format!("open {:?} failed", image_dir).as_str())
         .map(|entry| entry.unwrap().path())
         .filter_map(|path|
             match path.extension().and_then(|ext| ext.to_str()) {
-                Some(_suffix) => Some(String::from(path.to_str().unwrap())),
+                Some(extension) if extension.eq_ignore_ascii_case(suffix) => {
+                    Some(String::from(path.to_str().unwrap()))
+                },
                 _ => None,
             })
         .collect()
