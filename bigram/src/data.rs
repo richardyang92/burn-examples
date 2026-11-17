@@ -1,6 +1,12 @@
 use std::{fs::File, io::Read};
 
-use burn::{data::{dataloader::batcher::Batcher, dataset::Dataset}, tensor::{backend::Backend, Data, Int, Tensor}};
+use burn::{
+    data::{
+        dataloader::batcher::Batcher,
+        dataset::{Dataset, DatasetError},
+    },
+    tensor::{Device, Int, Tensor},
+};
 use derive_new::new;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
@@ -48,13 +54,10 @@ impl TinyShakespeareDataset {
 }
 
 impl Dataset<TinyShakespeareItem> for TinyShakespeareDataset {
-    fn get(&self, index: usize) -> Option<TinyShakespeareItem> {
-        if index > self.content.len() - self.block_size - 1 {
-            return None;
-        }
+    fn get(&self, index: usize) -> Result<TinyShakespeareItem, DatasetError> {
         let context = self.content.as_slice()[index..index + self.block_size].to_vec();
         let target = self.content.as_slice()[index + 1..index + self.block_size + 1].to_vec();
-        Some(TinyShakespeareItem {
+        Ok(TinyShakespeareItem {
             context, target
         })
     }
@@ -65,30 +68,26 @@ impl Dataset<TinyShakespeareItem> for TinyShakespeareDataset {
 }
 
 #[derive(new)]
-pub struct BigramBatcher<B: Backend> {
-    device: B::Device,
-}
+pub struct BigramBatcher;
 
 #[derive(Debug, Clone)]
-pub struct BigramBatch<B: Backend> {
-    pub inputs: Tensor<B, 2, Int>,
-    pub targets: Tensor<B, 2, Int>,
+pub struct BigramBatch {
+    pub inputs: Tensor<2, Int>,
+    pub targets: Tensor<2, Int>,
 }
 
-impl<B: Backend> Batcher<TinyShakespeareItem, BigramBatch<B>> for BigramBatcher<B> {
-    fn batch(&self, items: Vec<TinyShakespeareItem>) -> BigramBatch<B> {
+impl Batcher<TinyShakespeareItem, BigramBatch> for BigramBatcher {
+    fn batch(&self, items: Vec<TinyShakespeareItem>, device: &Device) -> BigramBatch {
         let inputs = items.par_iter()
             .map(|item| &item.context)
-            .map(|context| Data::from(context.as_slice()))
-            .map(|data| Tensor::<B, 1, Int>::from_data(data.convert(), &self.device))
-            .collect::<Vec<Tensor<B, 1, Int>>>();
+            .map(|context| Tensor::<1, Int>::from_ints(context.as_slice(), device))
+            .collect::<Vec<Tensor<1, Int>>>();
         let inputs = Tensor::stack(inputs, 0);
 
         let targets = items.par_iter()
             .map(|item| &item.target)
-            .map(|context| Data::from(context.as_slice()))
-            .map(|data| Tensor::from_data(data.convert(), &self.device))
-            .collect::<Vec<Tensor<B, 1, Int>>>();
+            .map(|target| Tensor::<1, Int>::from_ints(target.as_slice(), device))
+            .collect::<Vec<Tensor<1, Int>>>();
         let targets = Tensor::stack(targets, 0);
 
         BigramBatch {

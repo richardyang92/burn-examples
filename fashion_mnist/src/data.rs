@@ -1,39 +1,45 @@
 use std::{fs::File, io::{Read, Seek, SeekFrom}, path::Path};
 
-use burn::{data::{dataloader::batcher::Batcher, dataset::{transform::{Mapper, MapperDataset}, vision::MNISTItem, Dataset, InMemDataset}}, serde::Deserialize, tensor::{backend::Backend, Data, ElementConversion, Int, Tensor}};
+use burn::{data::{dataloader::batcher::Batcher, dataset::{transform::{Mapper, MapperDataset}, vision::MnistItem, Dataset, DatasetError, InMemDataset}}, serde::Deserialize, tensor::{Device, Int, Tensor, TensorData}};
 
-pub struct FashionMNISTBatcher<B: Backend> {
-    device: B::Device,
+pub struct FashionMNISTBatcher;
+
+impl FashionMNISTBatcher {
+    pub fn new() -> Self {
+        Self
+    }
 }
 
-impl<B: Backend> FashionMNISTBatcher<B> {
-    pub fn new(device: B::Device) -> Self {
-        Self { device }
+impl Default for FashionMNISTBatcher {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct FashionMNISTBatch<B: Backend> {
-    pub images: Tensor<B, 3>,
-    pub targets: Tensor<B, 1, Int>,
+pub struct FashionMNISTBatch {
+    pub images: Tensor<3>,
+    pub targets: Tensor<1, Int>,
 }
 
-impl<B: Backend> Batcher<MNISTItem, FashionMNISTBatch<B>> for FashionMNISTBatcher<B> {
-    fn batch(&self, items: Vec<MNISTItem>) -> FashionMNISTBatch<B> {
+impl Batcher<MnistItem, FashionMNISTBatch> for FashionMNISTBatcher {
+    fn batch(&self, items: Vec<MnistItem>, device: &Device) -> FashionMNISTBatch {
         let images = items
             .iter()
-            .map(|item| Data::<f32, 2>::from(item.image))
-            .map(|data| Tensor::<B, 2>::from_data(data.convert(), &self.device))
+            .map(|item| TensorData::from(item.image))
+            .map(|data| Tensor::<2>::from_data(data, device))
             .map(|tensor| tensor.reshape([1, 28, 28]))
             .collect();
 
         let targets = items
             .iter()
-            .map(|item| Tensor::<B, 1, Int>::from_data(Data::from([(item.label as i64).elem()]), &self.device))
+            .map(|item| {
+                Tensor::<1, Int>::from_data(TensorData::from([item.label as i64]), device)
+            })
             .collect();
 
-        let images = Tensor::cat(images, 0).to_device(&self.device);
-        let targets = Tensor::cat(targets, 0).to_device(&self.device);
+        let images = Tensor::cat(images, 0);
+        let targets = Tensor::cat(targets, 0);
 
         FashionMNISTBatch { images, targets }
     }
@@ -55,9 +61,9 @@ struct MNISTItemRaw {
 
 struct BytesToImage;
 
-impl Mapper<MNISTItemRaw, MNISTItem> for BytesToImage {
+impl Mapper<MNISTItemRaw, MnistItem> for BytesToImage {
     /// Convert a raw MNIST item (image bytes) to a MNIST item (2D array image).
-    fn map(&self, item: &MNISTItemRaw) -> MNISTItem {
+    fn map(&self, item: &MNISTItemRaw) -> MnistItem {
         // Ensure the image dimensions are correct.
         debug_assert_eq!(item.image_bytes.len(), WIDTH * HEIGHT);
 
@@ -69,7 +75,7 @@ impl Mapper<MNISTItemRaw, MNISTItem> for BytesToImage {
             image_array[y][x] = *pixel as f32;
         }
 
-        MNISTItem {
+        MnistItem {
             image: image_array,
             label: item.label,
         }
@@ -82,8 +88,8 @@ pub struct FashionMNISTDataset {
     dataset: MappedDataset,
 }
 
-impl Dataset<MNISTItem> for FashionMNISTDataset {
-    fn get(&self, index: usize) -> Option<MNISTItem> {
+impl Dataset<MnistItem> for FashionMNISTDataset {
+    fn get(&self, index: usize) -> Result<MnistItem, DatasetError> {
         self.dataset.get(index)
     }
 

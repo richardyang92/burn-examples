@@ -1,9 +1,8 @@
-
-use burn::{config::Config, data::dataloader::DataLoaderBuilder, module::Module, optim::AdamConfig, record::CompactRecorder, tensor::backend::AutodiffBackend, train::{metric::{store::{Aggregate, Direction, Split}, AccuracyMetric, CpuMemory, CpuTemperature, CpuUse, LossMetric}, LearnerBuilder, MetricEarlyStoppingStrategy, StoppingCondition}};
+use burn::{config::Config, data::dataloader::DataLoaderBuilder, lr_scheduler::constant::ConstantLr, module::Module, optim::AdamConfig, tensor::Device, train::{metric::{store::{Aggregate, Direction, Split}, AccuracyMetric, CpuMemory, CpuTemperature, CpuUse, LossMetric}, Learner, MetricEarlyStoppingStrategy, StoppingCondition, SupervisedTraining}};
 
 use crate::{data::{FashionMNISTBatcher, FashionMNISTDataset}, model::ModelConfig};
 
-#[derive(Config)]
+#[derive(Config, Debug)]
 pub struct TrainingConfig {
     pub model: ModelConfig,
     pub optimizer: AdamConfig,
@@ -19,30 +18,35 @@ pub struct TrainingConfig {
     pub learing_rate: f64,
 }
 
-pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, device: B::Device) {
+pub fn train(artifact_dir: &str, config: TrainingConfig, device: Device) {
     std::fs::create_dir_all(artifact_dir).ok();
     config
         .save(format!("{artifact_dir}/config.json"))
         .expect("Config should be saved successfully");
 
-    B::seed(config.seed);
+    device.seed(config.seed);
 
-    let batcher_train = FashionMNISTBatcher::<B>::new(device.clone());
-    let batcher_valid = FashionMNISTBatcher::<B::InnerBackend>::new(device.clone());
-
-    let dataloader_train = DataLoaderBuilder::new(batcher_train)
+    let dataloader_train = DataLoaderBuilder::new(FashionMNISTBatcher::new())
         .batch_size(config.batch_size)
         .shuffle(config.seed)
         .num_workers(config.num_workers)
+        .set_device(device.clone())
         .build(FashionMNISTDataset::train());
 
-    let dataloader_test = DataLoaderBuilder::new(batcher_valid)
+    let dataloader_test = DataLoaderBuilder::new(FashionMNISTBatcher::new())
         .batch_size(config.batch_size)
         .shuffle(config.seed)
         .num_workers(config.num_workers)
+        .set_device(device.clone())
         .build(FashionMNISTDataset::test());
 
-        let learner = LearnerBuilder::new(artifact_dir)
+    let learner = Learner::new(
+        config.model.init(&device),
+        config.optimizer.init(),
+        ConstantLr::new(1e-4),
+    );
+
+    let training = SupervisedTraining::new(artifact_dir, dataloader_train, dataloader_test)
         .metric_train_numeric(AccuracyMetric::new())
         .metric_valid_numeric(AccuracyMetric::new())
         .metric_train_numeric(CpuUse::new())
@@ -53,19 +57,18 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
         .metric_valid_numeric(CpuTemperature::new())
         .metric_train_numeric(LossMetric::new())
         .metric_valid_numeric(LossMetric::new())
-        .with_file_checkpointer(CompactRecorder::new())
-        .early_stopping(MetricEarlyStoppingStrategy::new::<LossMetric<B>>(
+        .with_default_checkpointers()
+        .early_stopping(MetricEarlyStoppingStrategy::new::<LossMetric>(
+            &LossMetric::new(),
             Aggregate::Mean,
             Direction::Lowest,
             Split::Valid,
             StoppingCondition::NoImprovementSince { n_epochs: 1 },
         ))
-        .devices(vec![device.clone()])
-        .num_epochs(config.num_epochs)
-        .build(config.model.init(&device), config.optimizer.init(), 1e-4);
+        .num_epochs(config.num_epochs);
 
-    let model_trained = learner.fit(dataloader_train, dataloader_test);
+    let model_trained = training.launch(learner).model;
     model_trained
-        .save_file(format!("{artifact_dir}/model"), &CompactRecorder::new())
+        .save_file(format!("{artifact_dir}/model"))
         .expect("Trained model should be saved successfully");
 }

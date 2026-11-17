@@ -1,4 +1,4 @@
-use burn::{config::Config, record::{CompactRecorder, Recorder}, tensor::{activation::softmax, backend::Backend, Data, Int, Tensor}};
+use burn::{config::Config, store::ModuleRecord, tensor::{activation::softmax, Device, Int, Tensor}};
 use rand::Rng;
 
 use crate::{tokenizer::{SimpleTokenizerConfig, Tokenizer}, training::TrainingConfig};
@@ -6,14 +6,13 @@ use crate::{tokenizer::{SimpleTokenizerConfig, Tokenizer}, training::TrainingCon
 const TINY_SHAKESPEARE: &str = "bigram/data/tinyshakespeare.txt";
 const TOKENIZER_VOCAB: &str = "bigram/data/tokenizer.txt";
 
-pub fn generate<B: Backend>(artifact_dir: &str, device: B::Device, input: &str, max_new_token: usize) {
+pub fn generate(artifact_dir: &str, device: Device, input: &str, max_new_token: usize) {
     let config = TrainingConfig::load(format!("{artifact_dir}/config.json"))
     .expect("Config should exist for the model");
-    let record = CompactRecorder::new()
-        .load(format!("{artifact_dir}/model").into(), &device)
+    let record = ModuleRecord::load(format!("{artifact_dir}/model.bpk"))
         .expect("Trained model should exist");
 
-    let model = config.model.init_with::<B>(record);
+    let model = config.model.init_with(record, &device);
     let simple_tokenizer = SimpleTokenizerConfig::new(
         String::from(TINY_SHAKESPEARE),
         String::from(TOKENIZER_VOCAB))
@@ -21,24 +20,27 @@ pub fn generate<B: Backend>(artifact_dir: &str, device: B::Device, input: &str, 
 
     let encoded_str = simple_tokenizer.encode(input);
     let context = encoded_str.as_slice().into_iter().map(|item| *item as i16).collect::<Vec<i16>>();
-    let mut input = Tensor::<B, 1, Int>::from_data(Data::from(context.as_slice()).convert(), &device);
+    let mut input = Tensor::<1, Int>::from_ints(context.as_slice(), &device);
 
     for _ in 0..max_new_token {
         // println!("input: {:?}", input.to_data().value);
         let [input_dim] = input.dims();
         let logits = model.forward(input.clone().reshape([1, input_dim]));
         let [b, t, c] = logits.dims();
-        let probs: Tensor<B, 2> = softmax(logits.slice::<3>([0..b, t-1..t, 0..c]).squeeze(1), 1);
-        let prob_elems = probs.to_data().convert::<f32>().value;
+        let probs: Tensor<2> = softmax(logits.slice([0..b, t-1..t, 0..c]).squeeze_dim::<2>(1), 1);
+        let prob_elems = probs.to_data().try_into_vec_as::<f32>()
+            .expect("probabilities should be readable from the device");
         // println!("prob_elems: {:?}", prob_elems.len());
         let elem_next = sample_distribution(&prob_elems);
         // println!("elem_next={:?}", elem_next);
-        let input_next = Tensor::<B, 1, Int>::from(Data::from([elem_next as i16]).convert()).to_device(&device);
+        let input_next = Tensor::<1, Int>::from_ints([elem_next as i32], &device);
         input = Tensor::cat(vec![input.clone(), input_next], 0);
     }
 
-    println!("{:?}", simple_tokenizer.decode(&input.to_data().convert::<i16>().value.as_slice()
-        .into_iter().map(|item| *item as usize).collect::<Vec<usize>>()));
+    let tokens = input.to_data().try_into_vec_as::<i32>()
+        .expect("generated tokens should be readable from the device")
+        .into_iter().map(|item| item as usize).collect::<Vec<usize>>();
+    println!("{:?}", simple_tokenizer.decode(&tokens));
 }
 
 fn sample_distribution(distribution: &[f32]) -> usize {

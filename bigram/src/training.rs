@@ -1,11 +1,11 @@
-use burn::{config::Config, data::dataloader::DataLoaderBuilder, module::Module, optim::AdamWConfig, record::CompactRecorder, tensor::backend::AutodiffBackend, train::{metric::{store::{Aggregate, Direction, Split}, AccuracyMetric, CpuMemory, CpuUse, LossMetric}, LearnerBuilder, MetricEarlyStoppingStrategy, StoppingCondition}};
+use burn::{config::Config, data::dataloader::DataLoaderBuilder, module::Module, optim::AdamWConfig, tensor::Device, train::{metric::{store::{Aggregate, Direction, Split}, AccuracyMetric, CpuMemory, CpuUse, LossMetric}, Learner, MetricEarlyStoppingStrategy, StoppingCondition, SupervisedTraining}};
 
 use crate::{data::{BigramBatcher, TinyShakespeareDataset}, model::BigramLanageModelConfig};
 
 const TINY_SHAKESPEARE: &str = "bigram/data/tinyshakespeare.txt";
 const TOKENIZER_VOCAB: &str = "bigram/data/tokenizer.txt";
 
-#[derive(Config)]
+#[derive(Config, Debug)]
 pub struct TrainingConfig {
     pub model: BigramLanageModelConfig,
     pub optimizer: AdamWConfig,
@@ -21,30 +21,35 @@ pub struct TrainingConfig {
     pub learing_rate: f64,
 }
 
-pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, device: B::Device) {
+pub fn train(artifact_dir: &str, config: TrainingConfig, device: Device) {
     std::fs::create_dir_all(artifact_dir).ok();
     config
         .save(format!("{artifact_dir}/config.json"))
         .expect("Config should be saved successfully");
 
-    B::seed(config.seed);
+    device.seed(config.seed);
 
-    let batcher_train = BigramBatcher::<B>::new(device.clone());
-    let batcher_valid = BigramBatcher::<B::InnerBackend>::new(device.clone());
-
-    let dataloader_train = DataLoaderBuilder::new(batcher_train)
+    let dataloader_train = DataLoaderBuilder::new(BigramBatcher::new())
         .batch_size(config.batch_size)
         .shuffle(config.seed)
         .num_workers(config.num_workers)
+        .set_device(device.clone())
         .build(TinyShakespeareDataset::new(TINY_SHAKESPEARE, TOKENIZER_VOCAB, "train"));
 
-    let dataloader_test = DataLoaderBuilder::new(batcher_valid)
+    let dataloader_test = DataLoaderBuilder::new(BigramBatcher::new())
         .batch_size(config.batch_size)
         .shuffle(config.seed)
         .num_workers(config.num_workers)
+        .set_device(device.clone())
         .build(TinyShakespeareDataset::new(TINY_SHAKESPEARE, TOKENIZER_VOCAB, "val"));
 
-        let learner = LearnerBuilder::new(artifact_dir)
+    let learner = Learner::new(
+        config.model.init(&device.clone().autodiff()),
+        config.optimizer.init(),
+        1e-4,
+    );
+
+    let result = SupervisedTraining::new(artifact_dir, dataloader_train, dataloader_test)
         .metric_train_numeric(AccuracyMetric::new())
         .metric_valid_numeric(AccuracyMetric::new())
         .metric_train_numeric(CpuUse::new())
@@ -53,19 +58,18 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
         .metric_valid_numeric(CpuMemory::new())
         .metric_train_numeric(LossMetric::new())
         .metric_valid_numeric(LossMetric::new())
-        .with_file_checkpointer(CompactRecorder::new())
-        .early_stopping(MetricEarlyStoppingStrategy::new::<LossMetric<B>>(
+        .with_default_checkpointers()
+        .early_stopping(MetricEarlyStoppingStrategy::new(
+            &LossMetric::new(),
             Aggregate::Mean,
             Direction::Lowest,
             Split::Valid,
             StoppingCondition::NoImprovementSince { n_epochs: 1 },
         ))
-        .devices(vec![device.clone()])
         .num_epochs(config.num_epochs)
-        .build(config.model.init(&device), config.optimizer.init(), 1e-4);
+        .launch(learner);
 
-    let model_trained = learner.fit(dataloader_train, dataloader_test);
-    model_trained
-        .save_file(format!("{artifact_dir}/model"), &CompactRecorder::new())
+    result.model
+        .save_file(format!("{artifact_dir}/model.bpk"))
         .expect("Trained model should be saved successfully");
 }

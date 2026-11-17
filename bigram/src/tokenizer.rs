@@ -32,11 +32,12 @@ impl SimpleTokenizerConfig {
 
             match File::create(&self.tokenizer_config) {
                 Ok(mut tokenizer_config) => {
-                    tokenizer_config.write(tokens.into_iter()
+                    tokenizer_config.write_all(tokens.into_iter()
                         .collect::<String>().as_bytes())
                         .expect("alphabet should be written complete");
                     tokenizer_config.sync_data().expect("sync should complete");
-                    Ok(tokenizer_config)
+                    drop(tokenizer_config);
+                    File::open(&self.tokenizer_config)
                 },
                 Err(_) => Err(Error::new(ErrorKind::Other, format!("create {} failed", self.tokenizer_config)))
             }

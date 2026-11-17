@@ -1,6 +1,10 @@
 use std::env;
 
-use burn::{backend::{wgpu::{AutoGraphicsApi, WgpuDevice}, Autodiff, Wgpu}, data::dataset::Dataset, optim::AdamConfig};
+use burn::{
+    data::dataset::Dataset,
+    optim::AdamConfig,
+    tensor::{Device, DeviceKind},
+};
 
 use crate::{data::FashionMNISTDataset, model::ModelConfig, training::TrainingConfig};
 
@@ -10,22 +14,19 @@ mod training;
 mod inference;
 
 fn main() {
-    type MyBackend = Wgpu<AutoGraphicsApi, f32, i32>;
-    type MyAutodiffBackend = Autodiff<MyBackend>;
-
     let args = env::args().collect::<Vec<String>>();
 
-    let device = WgpuDevice::BestAvailable;
+    let device = Device::metal(DeviceKind::DefaultDevice);
 
     if args[1].eq("train") {
-        training::train::<MyAutodiffBackend>(
+        training::train(
             "./fashion_mnist/model",
             TrainingConfig::new(ModelConfig::new(10, 64 * 5 * 5), AdamConfig::new()),
-            device,
+            device.autodiff(),
         );
     } else {
         let dataset = FashionMNISTDataset::test();
         let item = dataset.get(100).unwrap();
-        inference::infer::<MyAutodiffBackend>("./model", device, item);
+        inference::infer("./fashion_mnist/model", device, item);
     }
 }
