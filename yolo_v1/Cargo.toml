@@ -8,6 +8,7 @@ edition = "2021"
 [dependencies]
 backtrace-on-stack-overflow = "0.3.0"
 burn = { version = "0.22.1", features = ["train", "metrics", "vision", "metal"] }
+systemstat = "=0.2.7"
 derive-new = "0.6.0"
 image = "0.23"
 rand = "0.8"

@@ -7,5 +7,6 @@ edition = "2021"
 
 [dependencies]
 burn = { version = "0.22.1", features = ["train", "vision", "metrics", "metal"] }
+systemstat = "=0.2.7"
 dirs = "5.0.1"
 serde = "1.0.196"
