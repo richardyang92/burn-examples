@@ -47,6 +47,22 @@ The `test` command performs a manual forward/backward smoke run with a synthetic
 
 This package remains experimental rather than a verified object detector; full VOC training and detection quality still require local data and manual evaluation.
 
+## GPT-2 QLoRA
+
+An experimental QLoRA fine-tuning example for GPT-2 small (124M). It uses Burn's native `QLora` with Q4S block quantization and F32 LoRA adapters on the attention and MLP projection matrices. This is not a complete NF4/double-quantization/paged-optimizer implementation.
+
+Download `config.json`, `model.safetensors`, and `tokenizer.json` from [openai-community/gpt2](https://huggingface.co/openai-community/gpt2) into `qlora_gpt2/data/gpt2/`. Put a Tiny Shakespeare text file at `qlora_gpt2/data/tinyshakespeare.txt`. These assets are not downloaded automatically.
+
+```sh
+cargo run -p qlora_gpt2 -- train
+cargo run -p qlora_gpt2 -- generate "Once upon a time" 100
+cargo run -p qlora_gpt2 -- test
+```
+
+Training writes `qlora_gpt2/model/config.json` and the adapter-only `adapter.bpk`. Generation reloads the original GPT-2 weights and that adapter, using a sliding context instead of a KV cache. The `test` command is a small, synthetic forward/backward smoke run and does not need external assets.
+
+Burn dequantizes effective weights during training, so peak memory can substantially exceed the packed 4-bit weights and adapters. Defaults are one epoch, batch size 1, sequence length 128, LoRA rank 8, alpha 16, and AdamW with learning rate `1e-4`.
+
 ## Metal on macOS
 
-All three examples use CubeCL's Metal backend through `Device::metal(DeviceKind::DefaultDevice)`. LibTorch and its dynamic-library environment setup are no longer required. The first run may take longer while CubeCL compiles kernels and tunes them for the device; later runs can reuse those caches.
+All four examples use CubeCL's Metal backend through `Device::metal(DeviceKind::DefaultDevice)`. LibTorch and its dynamic-library environment setup are no longer required. The first run may take longer while CubeCL compiles kernels and tunes them for the device; later runs can reuse those caches.
