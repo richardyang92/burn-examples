@@ -44,6 +44,7 @@ yolo_v1/
   src/inference.rs          Raw prediction output for one VOC item
 qlora_gpt2/
   Cargo.toml
+  build.rs                  Windows GNU linker compatibility for CubeCL/PLIron registrations
   src/main.rs               Device selection, train/generate dispatch, and QLoRA smoke run
   src/data.rs               Fixed-length causal language-model windows and batcher
   src/tokenizer.rs          GPT-2 BPE loading and encode/decode
@@ -71,9 +72,9 @@ Burn 0.22 uses runtime devices and backend-erased tensors. `Tensor<D>` and neura
 | `bigram` | `Device::metal(DeviceKind::DefaultDevice)` | `derive-new`, `rand`, `rayon` |
 | `fashion_mnist` | `Device::metal(DeviceKind::DefaultDevice)` | `dirs`, `serde` |
 | `yolo_v1` | `Device::metal(DeviceKind::DefaultDevice)` | `derive-new`, `image`, `rand`, `xml`, `libm`, `backtrace-on-stack-overflow` |
-| `qlora_gpt2` | `Device::metal(DeviceKind::DefaultDevice)` | `tokenizers` (with `fancy-regex`), `rand` |
+| `qlora_gpt2` | `Device::metal(DeviceKind::DefaultDevice)` on macOS; `Device::vulkan(DeviceKind::DefaultDevice)` elsewhere | `tokenizers` (with `fancy-regex`), `rand`, `serde_json` |
 
-All packages use CubeCL's Metal backend on macOS. The original three packages enable Burn's `train`, `vision`, `metrics`, and `metal` features; `qlora_gpt2` uses `train`, `metrics`, `metal`, and `store` without `vision`. LibTorch is no longer used. The first run may include CubeCL kernel compilation and autotuning, with caches reused by later runs.
+All packages use CubeCL's Metal backend on macOS. The original three packages enable Burn's `train`, `vision`, `metrics`, and `metal` features; `qlora_gpt2` uses `train`, `metrics`, `metal`, `vulkan`, and `store` without `vision`, selecting Vulkan on non-macOS platforms. LibTorch is no longer used. The first run may include CubeCL kernel compilation and autotuning, with caches reused by later runs.
 
 All programs are one-shot command-line applications. Training and inference are local operations with dataset and artifact paths resolved relative to the workspace root unless an absolute path is hard-coded. Run the commands below from the repository root, not from a member directory.
 
@@ -137,7 +138,7 @@ cargo run -p qlora_gpt2 -- test
 
 Training reads `qlora_gpt2/data/tinyshakespeare.txt` and GPT-2 small `config.json`, `model.safetensors`, and `tokenizer.json` under `qlora_gpt2/data/gpt2/`. These assets are not tracked or downloaded automatically; obtain the GPT-2 files from `https://huggingface.co/openai-community/gpt2`. Generation additionally requires `qlora_gpt2/model/config.json` and `adapter.bpk`.
 
-The custom GPT-2 model preserves Hugging Face's fused `c_attn`, pre-LayerNorm blocks, approximate GELU, and token-embedding/output-weight tying. `weights.rs` strips the `transformer.` prefix and maps LayerNorm `weight/bias` to Burn's `gamma/beta`; filtering uses remapped Burn paths because SafeTensors filtering happens after remapping. GPT-2 Conv1D matrices already use Burn Linear's `[in, out]` layout and are not transposed.
+The custom GPT-2 model preserves Hugging Face's fused `c_attn`, pre-LayerNorm blocks, approximate GELU, and token-embedding/output-weight tying. `weights.rs` strips the optional `transformer.` prefix, maps LayerNorm `weight/bias` to Burn's `gamma/beta`, and accepts the fixed attention-mask buffers shipped in Hugging Face SafeTensors as expected unused tensors; filtering uses remapped Burn paths because SafeTensors filtering happens after remapping. GPT-2 Conv1D matrices already use Burn Linear's `[in, out]` layout and are not transposed.
 
 Burn's native `QLora` freezes all base parameters and attaches F32 LoRA A/B factors to `c_attn`, both `c_proj` matrices, and `c_fc` in every block. Those target base matrices use Q4S MinMax quantization with block size 64 and F16 scales; other parameters remain unquantized. This is not a full NF4, double-quantization, or paged-optimizer implementation. Defaults are 1 epoch, batch size 1, sequence length 128, 2 workers, seed 42, LoRA rank 8/alpha 16, and AdamW with the configured learning rate `1e-4`.
 
@@ -167,7 +168,7 @@ cargo test -p qlora_gpt2
 
 There are currently no `#[test]` functions, `#[cfg(test)]` modules, or integration-test directories. Thus `cargo test` primarily verifies compilation and runs empty test harnesses. For new tests, prefer deterministic parser, label, batching, and tensor-shape coverage that does not require external datasets or a Metal device, so it can run in GitHub Actions. Full training and generation/inference remain manual checks.
 
-`.github/workflows/rust.yml` runs on pushes and pull requests targeting `main` on `ubuntu-latest`. It checks out the repository and runs only `cargo build --verbose` followed by `cargo test --verbose`. There is no formatting, Clippy, code-coverage, or deployment job. No `rustfmt.toml`, Clippy configuration, or custom build script is present.
+`.github/workflows/rust.yml` runs on pushes and pull requests targeting `main` on `ubuntu-latest`. It checks out the repository and runs only `cargo build --verbose` followed by `cargo test --verbose`. There is no formatting, Clippy, code-coverage, or deployment job. No `rustfmt.toml` or Clippy configuration is present. `qlora_gpt2/build.rs` disables section garbage collection only for Windows GNU targets so the linker preserves CubeCL/PLIron's `linkme` registrations; no other custom build scripts are present.
 
 When available locally, additional non-CI checks are:
 

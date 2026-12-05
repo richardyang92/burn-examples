@@ -1,7 +1,6 @@
 use std::env;
 
 use burn::{
-    config::Config,
     optim::{AdamWConfig, GradientsParams},
     tensor::{DType, Device, DeviceKind, Int, Tensor},
 };
@@ -24,12 +23,14 @@ const TRAINING_TEXT: &str = "qlora_gpt2/data/tinyshakespeare.txt";
 const ARTIFACT_DIR: &str = "qlora_gpt2/model";
 
 fn main() {
+    #[cfg(target_os = "macos")]
     let device = Device::metal(DeviceKind::DefaultDevice);
+    #[cfg(not(target_os = "macos"))]
+    let device = Device::vulkan(DeviceKind::DefaultDevice);
     let args = env::args().collect::<Vec<_>>();
     match args.get(1).map(String::as_str) {
         Some("train") => {
-            let model = Gpt2Config::load(GPT2_CONFIG)
-                .expect("GPT-2 config.json should exist and be readable");
+            let model = Gpt2Config::from_pretrained_file(GPT2_CONFIG);
             training::train(
                 ARTIFACT_DIR,
                 GPT2_WEIGHTS,

@@ -30,7 +30,38 @@ pub struct Gpt2Config {
     pub dropout: f64,
 }
 
+#[derive(burn::serde::Deserialize)]
+#[serde(crate = "burn::serde")]
+struct Gpt2PretrainedConfig {
+    vocab_size: usize,
+    n_positions: usize,
+    n_embd: usize,
+    n_layer: usize,
+    n_head: usize,
+    d_ff: Option<usize>,
+    dropout: Option<f64>,
+}
+
 impl Gpt2Config {
+    pub fn from_pretrained_file(path: &str) -> Self {
+        let content = std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("failed to read GPT-2 config {path}: {error}"));
+        let pretrained: Gpt2PretrainedConfig = serde_json::from_str(&content)
+            .unwrap_or_else(|error| panic!("failed to parse GPT-2 config {path}: {error}"));
+        let d_ff = pretrained.d_ff.unwrap_or(4 * pretrained.n_embd);
+        let mut config = Self::new()
+            .with_vocab_size(pretrained.vocab_size)
+            .with_n_positions(pretrained.n_positions)
+            .with_n_embd(pretrained.n_embd)
+            .with_n_layer(pretrained.n_layer)
+            .with_n_head(pretrained.n_head)
+            .with_d_ff(d_ff);
+        if let Some(dropout) = pretrained.dropout {
+            config = config.with_dropout(dropout);
+        }
+        config
+    }
+
     pub fn init(&self, device: &Device) -> Gpt2Model {
         assert_eq!(self.n_embd % self.n_head, 0);
         assert!(self.n_layer > 0);

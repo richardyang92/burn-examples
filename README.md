@@ -63,6 +63,6 @@ Training writes `qlora_gpt2/model/config.json` and the adapter-only `adapter.bpk
 
 Burn dequantizes effective weights during training, so peak memory can substantially exceed the packed 4-bit weights and adapters. Defaults are one epoch, batch size 1, sequence length 128, LoRA rank 8, alpha 16, and AdamW with learning rate `1e-4`.
 
-## Metal on macOS
+## GPU backends
 
-All four examples use CubeCL's Metal backend through `Device::metal(DeviceKind::DefaultDevice)`. LibTorch and its dynamic-library environment setup are no longer required. The first run may take longer while CubeCL compiles kernels and tunes them for the device; later runs can reuse those caches.
+The first three examples use CubeCL's Metal backend through `Device::metal(DeviceKind::DefaultDevice)`. `qlora_gpt2` uses Metal on macOS and Vulkan on other platforms. On Windows GNU, its build script disables linker section garbage collection to preserve CubeCL/PLIron registrations. LibTorch and its dynamic-library environment setup are no longer required. The first run may take longer while CubeCL compiles kernels and tunes them for the device; later runs can reuse those caches.

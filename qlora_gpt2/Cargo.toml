@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-burn = { version = "0.22.1", features = ["train", "metrics", "metal", "store"] }
+burn = { version = "0.22.1", features = ["train", "metrics", "metal", "vulkan", "store"] }
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 rand = "0.8.5"
+serde_json = "1.0"
